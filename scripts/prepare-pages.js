@@ -228,7 +228,6 @@ const routes = {
     '/sw.js',
     '/sitemap.xsl',
     '/ads.txt',
-    '/robots.txt',
     '/sitemap.xml',
     '/about',
     '/about/*',
