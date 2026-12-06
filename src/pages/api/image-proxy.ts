@@ -36,7 +36,13 @@ export const GET: APIRoute = async ({ request, redirect }) => {
     }).finally(() => clearTimeout(timeout));
 
     if (!upstreamRes.ok) {
-      // Fallback: 302 redirect to original upstream image
+      if (upstreamRes.status === 404 || upstreamRes.status === 410) {
+        return new Response('Upstream image not found', {
+          status: 404,
+          headers: { 'Cache-Control': 'public, max-age=300' },
+        });
+      }
+      // Fallback: 302 redirect to original upstream image when origin blocks worker IP
       return redirect(targetUrl, 302);
     }
 

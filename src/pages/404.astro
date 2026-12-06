@@ -1,7 +1,7 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 
-export const prerender = true;
+export const prerender = false;
 Astro.response.status = 404;
 ---
 
@@ -9,6 +9,7 @@ Astro.response.status = 404;
   title="Page Not Found (404) | Nepal Weather & River Watch"
   description="The requested page could not be found."
   lang="en"
+  robots="noindex, nofollow"
 >
   <div class="mx-auto max-w-lg py-16 text-center">
     <div class="inline-flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 text-3xl font-black text-slate-400">
