@@ -28,10 +28,12 @@ const siteUrl = 'https://weather.topnepali.com';
 // Clean trailing slash normalization: Never self-canonicalize with trailing slashes
 function sanitizePath(raw: string): string {
   try {
-    const path = raw.startsWith('http') ? new URL(raw).pathname : raw;
-    return path !== '/' ? path.replace(/\/+$/, '') : '/';
+    let p = raw.startsWith('http') ? new URL(raw).pathname : raw;
+    p = p.replace(/\/+$/, '').replace(/\/index\.html$/i, '').replace(/\.html$/i, '');
+    return p || '/';
   } catch {
-    return raw !== '/' ? raw.replace(/\/+$/, '') : '/';
+    const p = raw.replace(/\/+$/, '').replace(/\/index\.html$/i, '').replace(/\.html$/i, '');
+    return p || '/';
   }
 }
 const cleanPath = sanitizePath(canonicalPath);
@@ -41,13 +43,22 @@ const canonicalUrl = `${siteUrl}${cleanPath}`;
 const enPath = isNe ? (cleanPath.replace(/^\/ne(\/|$)/, '/') || '/') : cleanPath;
 const nePath = isNe ? cleanPath : (cleanPath === '/' ? '/ne' : `/ne${cleanPath}`);
 
-const host = Astro.url.hostname;
-const isProduction = host === 'weather.topnepali.com';
-const userAgent = Astro.request.headers.get('user-agent') || '';
-const isBot = /bot|crawler|spider|scraper|headless|puppeteer|bytespider/i.test(userAgent);
+const isPrerendered = Boolean((Astro as any).isPrerendered);
+let isProduction = isPrerendered;
+if (!isPrerendered) {
+  const rawReqHost = (
+    Astro.request.headers.get('x-forwarded-host') ||
+    Astro.request.headers.get('host') ||
+    Astro.url.hostname ||
+    ''
+  ).split(',')[0].trim().split(':')[0].toLowerCase();
+  const urlHost = (Astro.url.hostname || '').toLowerCase();
+  isProduction = urlHost === 'weather.topnepali.com' && rawReqHost === 'weather.topnepali.com';
+}
 const isLegalPage = /^\/(?:ne\/)?(?:privacy|terms|disclaimer|contact|about)(?:\/|$)/.test(cleanPath);
-const allowAdSense = isProduction && !isNe && !isLegalPage && !isBot;
-const allowTrackers = isProduction;
+const isNoIndexPage = !isProduction || Astro.response.status === 404 || Boolean(propRobots && propRobots.toLowerCase().includes('noindex'));
+const allowAdSense = isProduction && !isNe && !isLegalPage && !isNoIndexPage;
+const allowTrackers = isProduction && !isNoIndexPage;
 
 // Schema.org Structured Data
 const defaultSchemas: Record<string, any>[] = [
@@ -125,13 +136,15 @@ const allSchemas = [
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="alternate icon" type="image/x-icon" href="/favicon.ico" />
 
-    <!-- Canonical URL -->
-    <link rel="canonical" href={canonicalUrl} />
-
-    <!-- Hreflang alternates -->
-    <link rel="alternate" hreflang="en" href={`${siteUrl}${enPath}`} />
-    <link rel="alternate" hreflang="ne" href={`${siteUrl}${nePath}`} />
-    <link rel="alternate" hreflang="x-default" href={`${siteUrl}${enPath}`} />
+    <!-- Canonical & Hreflang Alternates (Omitted on noindex/404/staging pages) -->
+    {!isNoIndexPage && (
+      <>
+        <link rel="canonical" href={canonicalUrl} />
+        <link rel="alternate" hreflang="en" href={`${siteUrl}${enPath}`} />
+        <link rel="alternate" hreflang="ne" href={`${siteUrl}${nePath}`} />
+        <link rel="alternate" hreflang="x-default" href={`${siteUrl}${enPath}`} />
+      </>
+    )}
 
     <!-- Robots directive based on host environment -->
     {isProduction ? (
@@ -146,7 +159,7 @@ const allSchemas = [
     <!-- Open Graph & Social -->
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
-    <meta property="og:url" content={canonicalUrl} />
+    {!isNoIndexPage && <meta property="og:url" content={canonicalUrl} />}
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Nepal Weather & River Watch | Top Nepali" />
     <meta property="og:image" content={ogImage} />
@@ -158,10 +171,10 @@ const allSchemas = [
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={ogImage} />
 
-    <!-- Schema.org JSON-LD Structured Data -->
-    <script type="application/ld+json" set:html={JSON.stringify(allSchemas)} />
+    <!-- Schema.org JSON-LD Structured Data (Indexable Production Pages Only) -->
+    {!isNoIndexPage && <script type="application/ld+json" set:html={JSON.stringify(allSchemas)} />}
 
-    <!-- Google AdSense (Strictly English Production Only; zero ads on /ne or preview) -->
+    <!-- Google AdSense (Strictly English Production Only; zero ads on /ne, legal, 404, or preview) -->
     {allowAdSense && (
       <>
         <meta name="google-adsense-account" content="ca-pub-5410507143596599" />
@@ -174,19 +187,6 @@ const allSchemas = [
           src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-5410507143596599"
         ></script>
       </>
-    )}
-    {!allowAdSense && (
-      <script is:inline>
-        window.adsbygoogle = Object.freeze({ push: function() {}, loaded: true });
-        try {
-          var h = window.location.hostname.toLowerCase();
-          if (h.includes('workers.dev') || h.includes('pages.dev') || h.includes('localhost') || h === '127.0.0.1') {
-            document.querySelectorAll('ins.adsbygoogle, script[src*="adsbygoogle"], meta[name="google-adsense-account"]').forEach(function(el) {
-              el.remove();
-            });
-          }
-        } catch(e) {}
-      </script>
     )}
 
     <!-- Unified Analytics & User Tracking (Production Only; English & Nepali) -->

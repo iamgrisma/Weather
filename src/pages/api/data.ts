@@ -10,8 +10,9 @@ export const GET: APIRoute = async ({ locals, url }) => {
     const rawType = url.searchParams.get('type') || url.searchParams.get('scope') || 'all';
     const type = rawType.toLowerCase();
 
+    const defaultHash = `${snapshot.riverWatch?.hash || ''}-${snapshot.manualWeather?.hash || ''}-${snapshot.fetchedAt}`;
     let payload: any = snapshot;
-    let dataHash = snapshot.hash;
+    let dataHash = defaultHash;
 
     if (type === 'river') {
       payload = {
@@ -21,7 +22,7 @@ export const GET: APIRoute = async ({ locals, url }) => {
         source: snapshot.source,
         riverWatch: snapshot.riverWatch,
       };
-      dataHash = snapshot.riverWatch?.hash || snapshot.hash;
+      dataHash = snapshot.riverWatch?.hash || defaultHash;
     } else if (type === 'weather') {
       payload = {
         version: snapshot.version,
@@ -31,7 +32,7 @@ export const GET: APIRoute = async ({ locals, url }) => {
         manualWeather: snapshot.manualWeather,
         countryForecast: snapshot.countryForecast,
       };
-      dataHash = snapshot.manualWeather?.hash || snapshot.hash;
+      dataHash = snapshot.manualWeather?.hash || defaultHash;
     } else if (type === 'cities') {
       payload = {
         version: snapshot.version,
@@ -40,7 +41,7 @@ export const GET: APIRoute = async ({ locals, url }) => {
         source: snapshot.source,
         cityForecasts: snapshot.cityForecasts,
       };
-      dataHash = snapshot.cityForecasts?.hash || snapshot.hash;
+      dataHash = snapshot.cityForecasts?.hash || defaultHash;
     } else if (type === 'bulletin') {
       payload = {
         version: snapshot.version,
@@ -49,7 +50,7 @@ export const GET: APIRoute = async ({ locals, url }) => {
         source: snapshot.source,
         threeDayBulletin: snapshot.threeDayBulletin,
       };
-      dataHash = snapshot.threeDayBulletin?.hash || snapshot.hash;
+      dataHash = snapshot.threeDayBulletin?.hash || defaultHash;
     } else if (type === 'special') {
       payload = {
         version: snapshot.version,
@@ -58,7 +59,7 @@ export const GET: APIRoute = async ({ locals, url }) => {
         source: snapshot.source,
         specialWeather: snapshot.specialWeather,
       };
-      dataHash = snapshot.specialWeather?.hash || snapshot.hash;
+      dataHash = snapshot.specialWeather?.hash || defaultHash;
     } else if (type === 'mountain') {
       payload = {
         version: snapshot.version,
@@ -67,7 +68,7 @@ export const GET: APIRoute = async ({ locals, url }) => {
         source: snapshot.source,
         mountaineeringWeather: snapshot.mountaineeringWeather,
       };
-      dataHash = snapshot.mountaineeringWeather?.hash || snapshot.hash;
+      dataHash = snapshot.mountaineeringWeather?.hash || defaultHash;
     } else if (type === 'tourism') {
       payload = {
         version: snapshot.version,
@@ -76,7 +77,7 @@ export const GET: APIRoute = async ({ locals, url }) => {
         source: snapshot.source,
         tourismWeather: snapshot.tourismWeather,
       };
-      dataHash = snapshot.tourismWeather?.hash || snapshot.hash;
+      dataHash = snapshot.tourismWeather?.hash || defaultHash;
     } else if (type === 'nwp') {
       payload = {
         version: snapshot.version,
@@ -85,7 +86,7 @@ export const GET: APIRoute = async ({ locals, url }) => {
         source: snapshot.source,
         nwpModels: snapshot.nwpModels,
       };
-      dataHash = snapshot.nwpModels?.hash || snapshot.hash;
+      dataHash = snapshot.nwpModels?.hash || defaultHash;
     } else if (type === 'press') {
       payload = {
         version: snapshot.version,
@@ -94,7 +95,7 @@ export const GET: APIRoute = async ({ locals, url }) => {
         source: snapshot.source,
         pressReleases: snapshot.pressReleases,
       };
-      dataHash = snapshot.pressReleases?.hash || snapshot.hash;
+      dataHash = snapshot.pressReleases?.hash || defaultHash;
     }
 
     const headers = new Headers({
@@ -117,11 +118,14 @@ export const GET: APIRoute = async ({ locals, url }) => {
     return new Response(
       JSON.stringify({
         error: true,
-        message: err?.message || 'Failed to retrieve weather snapshot.',
+        message: 'Failed to retrieve weather snapshot.',
       }),
       {
         status: 500,
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        },
       }
     );
   }

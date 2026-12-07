@@ -5,6 +5,8 @@ const ALLOWED_HOSTS = ['dhm.gov.np', 'hydrology.gov.np'];
 function isAllowedHost(urlStr: string): boolean {
   try {
     const parsed = new URL(urlStr);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (parsed.username || parsed.password) return false;
     const host = parsed.hostname.toLowerCase();
     return ALLOWED_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
   } catch {
@@ -19,7 +21,10 @@ export const GET: APIRoute = async ({ request, redirect }) => {
   if (!targetUrl || !isAllowedHost(targetUrl)) {
     return new Response(JSON.stringify({ error: 'Invalid or disallowed image URL' }), {
       status: 400,
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+      },
     });
   }
 

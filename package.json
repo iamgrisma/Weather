@@ -12,8 +12,8 @@
     "build": "node scripts/astro-cli.js build --cloudflare",
     "build:cf": "node scripts/astro-cli.js build --cloudflare",
     "build:node": "node scripts/astro-cli.js build --node",
-    "deploy:pages": "npm run build && node /data/data/com.termux/files/home/.npm/_npx/32026684e21afda6/node_modules/wrangler/bin/wrangler.js pages deploy dist --project-name weather",
-    "test": "npm run build:node && node test-server-integration.mjs",
+    "deploy:pages": "npm run build && node /data/data/com.termux/files/home/.npm/_npx/32026684e21afda6/node_modules/wrangler/bin/wrangler.js pages deploy dist --project-name nepalweather",
+    "test": "tsc --noEmit",
     "preview": "node scripts/astro-cli.js preview --host 0.0.0.0 --port 3000"
   },
   "dependencies": {

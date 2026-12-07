@@ -16,13 +16,18 @@ const {
 } = Astro.props;
 
 const isNe = lang === 'ne';
-const host = Astro.url.hostname;
-const isProduction = host === 'weather.topnepali.com';
-const userAgent = Astro.request.headers.get('user-agent') || '';
-const isBot = /bot|crawler|spider|scraper|headless|puppeteer|bytespider/i.test(userAgent);
+const rawReqHost = (
+  Astro.request.headers.get('x-forwarded-host') ||
+  Astro.request.headers.get('host') ||
+  Astro.url.hostname ||
+  ''
+).split(',')[0].trim().split(':')[0].toLowerCase();
+const urlHost = (Astro.url.hostname || '').toLowerCase();
+const isProduction = urlHost === 'weather.topnepali.com' && rawReqHost === 'weather.topnepali.com';
 const path = Astro.url.pathname.replace(/\/+$/, '') || '/';
 const isLegalPage = /^\/(?:ne\/)?(?:privacy|terms|disclaimer|contact|about)(?:\/|$)/.test(path);
-const allowAdSense = isProduction && !isNe && !isLegalPage && !isBot;
+const isErrorPage = Astro.response.status === 404;
+const allowAdSense = isProduction && !isNe && !isLegalPage && !isErrorPage;
 
 // Layout dimension reservation to guarantee 0.00 Cumulative Layout Shift (CLS)
 const heightClasses: Record<AdSlotPosition, string> = {

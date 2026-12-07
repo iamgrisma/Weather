@@ -19,7 +19,7 @@ if (!fs.existsSync(distDir)) {
   fs.mkdirSync(distDir, { recursive: true });
 }
 
-// 1. Copy client assets to root of dist/
+// 1. Copy client assets to root of dist/ and remove dist/client so assets are not duplicated
 if (fs.existsSync(clientDir)) {
   const items = fs.readdirSync(clientDir);
   for (const item of items) {
@@ -27,7 +27,8 @@ if (fs.existsSync(clientDir)) {
     const dest = path.join(distDir, item);
     fs.cpSync(src, dest, { recursive: true, force: true });
   }
-  console.log(`[prepare-pages] Copied static client assets to dist/ root (${items.length} items)`);
+  fs.rmSync(clientDir, { recursive: true, force: true });
+  console.log(`[prepare-pages] Moved static client assets to dist/ root and cleaned dist/client (${items.length} items)`);
 }
 
 // 1.1 Ensure root-level public files are present at dist/ root
@@ -92,36 +93,108 @@ ssrRoutes.forEach((route) => {
   }
 });
 
-// 2. Create _worker.js delegating to server/entry.mjs with Edge Cache API Shield & scheduled crons
+// 2. Create _worker.js delegating to server/entry.mjs with host/noindex isolation & Edge Cache API Shield
 const workerFile = path.join(distDir, '_worker.js');
 const workerContent = `import serverEntry from './server/entry.mjs';
 
 const STATIC_EXT_REGEX = /\\.(svg|ico|png|jpg|jpeg|webp|woff2?|ttf|eot|css|js|txt|xml|xsl|json|map)$/i;
+const PRERENDERED_HTML_PATHS = new Set([
+  '/about', '/contact', '/privacy', '/terms', '/disclaimer', '/sitemap',
+  '/ne/about', '/ne/contact', '/ne/privacy', '/ne/terms', '/ne/disclaimer', '/ne/sitemap',
+]);
+const NOINDEX_HEADER = 'noindex, nofollow, noarchive, nosnippet';
+
+function getEffectiveHost(req, url) {
+  const forwarded = req.headers.get('x-forwarded-host') || req.headers.get('host') || url.hostname || '';
+  return forwarded.split(',')[0].trim().split(':')[0].toLowerCase();
+}
+
+function isolatePreviewHtml(res) {
+  if (typeof HTMLRewriter !== 'undefined') {
+    return new HTMLRewriter()
+      .on('meta[name="robots"], meta[name="googlebot"], link[rel="canonical"], link[rel="alternate"][hreflang], meta[property="og:url"], meta[name="google-adsense-account"], script[src*="adsbygoogle"], ins.adsbygoogle, script[type="application/ld+json"]', {
+        element(el) { el.remove(); }
+      })
+      .on('head', {
+        append(el) {
+          el.append('<meta name="robots" content="noindex, nofollow, noarchive, nosnippet" /><meta name="googlebot" content="noindex, nofollow, noarchive, nosnippet" />', { html: true });
+        }
+      })
+      .transform(res);
+  }
+  return res;
+}
 
 export default {
   async fetch(req, env, ctx) {
     globalThis.__CF_ENV__ = env;
     const url = new URL(req.url);
+    const reqHost = getEffectiveHost(req, url);
+    const isProd = url.hostname.toLowerCase() === 'weather.topnepali.com' && reqHost === 'weather.topnepali.com';
+    const normPath = url.pathname !== '/' ? url.pathname.replace(/\\/+$/, '') : '/';
 
-    // Static Asset Fast-Path:
-    // Serve static bundle assets from Cloudflare Pages ASSETS binding directly.
+    // Non-production preview/staging shield BEFORE static asset short-circuits
+    if (!isProd) {
+      if (url.pathname === '/robots.txt') {
+        return new Response('User-agent: *\\nDisallow: /\\n', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            'X-Robots-Tag': NOINDEX_HEADER,
+          },
+        });
+      }
+      if (url.pathname === '/ads.txt') {
+        return new Response('Not Found', {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            'X-Robots-Tag': NOINDEX_HEADER,
+          },
+        });
+      }
+    }
+
+    // Static Asset Fast-Path (includes prerendered legal/sitemap HTML + /sitemap.xml while preserving non-prod noindex)
+    const isPrerenderedHtml = PRERENDERED_HTML_PATHS.has(normPath);
     const isStaticAsset = url.pathname.startsWith('/_astro/') ||
       url.pathname === '/favicon.ico' ||
-      url.pathname === '/robots.txt' ||
-      url.pathname === '/ads.txt' ||
-      STATIC_EXT_REGEX.test(url.pathname);
+      (url.pathname === '/ads.txt' && isProd) ||
+      isPrerenderedHtml ||
+      (url.pathname !== '/robots.txt' && STATIC_EXT_REGEX.test(url.pathname));
 
     if ((req.method === 'GET' || req.method === 'HEAD') && isStaticAsset && env.ASSETS) {
       try {
         const assetRes = await env.ASSETS.fetch(req);
         if (assetRes && assetRes.status === 200) {
+          if (!isProd) {
+            const h = new Headers(assetRes.headers);
+            h.set('X-Robots-Tag', NOINDEX_HEADER);
+            h.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+            const outRes = new Response(req.method === 'HEAD' ? null : assetRes.body, {
+              status: assetRes.status,
+              statusText: assetRes.statusText,
+              headers: h,
+            });
+            return (req.method === 'GET' && isPrerenderedHtml) ? isolatePreviewHtml(outRes) : outRes;
+          }
+          if (url.pathname === '/ads.txt') {
+            const h = new Headers(assetRes.headers);
+            h.set('Cache-Control', 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800');
+            return new Response(req.method === 'HEAD' ? null : assetRes.body, {
+              status: assetRes.status,
+              statusText: assetRes.statusText,
+              headers: h,
+            });
+          }
           return assetRes;
         }
       } catch (e) {}
     }
 
-    // Edge Cache API Shield (GEMINI.md Rule 8): Query caches.default before SSR execution (0ms CPU)
-    // Normalize Cache Key to defeat query-string cache busting & DDOS attacks
+    // Edge Cache API Shield (GEMINI.md Rule 8): Query caches.default before SSR execution (production only)
     let cacheKeyUrl = url.origin + url.pathname;
     if (url.pathname === '/api/refresh' || url.pathname === '/api/data') {
       const scope = url.searchParams.get('scope') || url.searchParams.get('type');
@@ -135,8 +208,9 @@ export default {
       }
     }
     const cacheKey = new Request(cacheKeyUrl, { method: 'GET' });
+    const hasAuthForce = url.pathname === '/api/refresh' && url.searchParams.get('force') === 'true' && Boolean(req.headers.get('x-cron-secret') || url.searchParams.get('secret'));
 
-    if (req.method === 'GET' || req.method === 'HEAD') {
+    if (isProd && !hasAuthForce && (req.method === 'GET' || req.method === 'HEAD')) {
       try {
         const cache = caches.default;
         const cachedRes = await cache.match(cacheKey);
@@ -161,14 +235,26 @@ export default {
 
     const res = await serverEntry.fetch(req, env, ctx);
 
-    // Write successful public HTML/JSON/Image & 404 responses into caches.default (0ms CPU for future visits)
-    if (req.method === 'GET' && res && (res.status === 200 || res.status === 404)) {
+    // Ensure non-production hosts ALWAYS carry X-Robots-Tag
+    let finalRes = res;
+    if (!isProd && res) {
+      const h = new Headers(res.headers);
+      h.set('X-Robots-Tag', NOINDEX_HEADER);
+      finalRes = new Response(req.method === 'HEAD' ? null : res.body, {
+        status: res.status,
+        statusText: res.statusText,
+        headers: h,
+      });
+    }
+
+    // Write successful production HTML/JSON/Image & 404 responses into caches.default
+    if (isProd && !hasAuthForce && req.method === 'GET' && finalRes && (finalRes.status === 200 || finalRes.status === 404)) {
       try {
-        const cc = res.headers.get('cache-control') || '';
-        const cl = res.headers.get('content-length');
+        const cc = finalRes.headers.get('cache-control') || '';
+        const cl = finalRes.headers.get('content-length');
         if (!cc.includes('no-store') && !cc.includes('private') && !cc.includes('max-age=0') && cl !== '0') {
           const cache = caches.default;
-          const resClone = res.clone();
+          const resClone = finalRes.clone();
           try { resClone.headers.delete('Set-Cookie'); } catch (e) {}
           if (ctx && typeof ctx.waitUntil === 'function') {
             ctx.waitUntil(cache.put(cacheKey, resClone));
@@ -179,33 +265,7 @@ export default {
       } catch (cPutErr) {}
     }
 
-    return res;
-  },
-
-  async scheduled(event, env, ctx) {
-    globalThis.__CF_ENV__ = env;
-    const now = new Date();
-    const minute = now.getUTCMinutes();
-    const hour = now.getUTCHours();
-    
-    // Always sync critical river flood stations (every 10m)
-    const scopes = ['river'];
-    if (minute % 20 === 0) scopes.push('special');
-    if (minute % 30 === 0) scopes.push('weather');
-    if (minute === 0) scopes.push('press');
-    if (hour % 6 === 0 && minute === 0) scopes.push('nwp');
-
-    for (const scope of scopes) {
-      console.log(\`[Cloudflare Cron] Running scheduled scope '\${scope}'\`);
-      const refreshReq = new Request(\`https://weather.topnepali.com/api/refresh?scope=\${scope}&force=true\`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(env.CRON_SECRET ? { 'x-cron-secret': env.CRON_SECRET } : {}),
-        },
-      });
-      ctx.waitUntil(serverEntry.fetch(refreshReq, env, ctx));
-    }
+    return finalRes;
   }
 };
 `;
@@ -226,33 +286,7 @@ const routes = {
     '/apple-touch-icon.png',
     '/manifest.json',
     '/sw.js',
-    '/sitemap.xsl',
-    '/ads.txt',
-    '/sitemap.xml',
-    '/about',
-    '/about/*',
-    '/contact',
-    '/contact/*',
-    '/privacy',
-    '/privacy/*',
-    '/terms',
-    '/terms/*',
-    '/disclaimer',
-    '/disclaimer/*',
-    '/sitemap',
-    '/sitemap/*',
-    '/ne/about',
-    '/ne/about/*',
-    '/ne/contact',
-    '/ne/contact/*',
-    '/ne/privacy',
-    '/ne/privacy/*',
-    '/ne/terms',
-    '/ne/terms/*',
-    '/ne/disclaimer',
-    '/ne/disclaimer/*',
-    '/ne/sitemap',
-    '/ne/sitemap/*'
+    '/sitemap.xsl'
   ]
 };
 fs.writeFileSync(routesJsonFile, JSON.stringify(routes, null, 2));

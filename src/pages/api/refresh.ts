@@ -4,23 +4,36 @@ import type { RefreshScope } from '../../lib/dhm/types';
 
 export const prerender = false;
 
+function timingSafeEqualStr(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+const VALID_SCOPES = new Set<RefreshScope>([
+  'river', 'weather', 'tourism', 'bulletin', 'mountain', 'cities', 'special', 'press', 'nwp', 'all'
+]);
+
 export const GET: APIRoute = async ({ request, locals, url }) => {
   try {
     const env = getEdgeEnv(locals);
     const rawScope = url.searchParams.get('scope') as RefreshScope | null;
-    const scope: RefreshScope = rawScope || 'all';
+    const scope: RefreshScope = rawScope && VALID_SCOPES.has(rawScope) ? rawScope : 'all';
 
     // Anti-DDOS protection on force=true:
-    // Only internal scheduled crons or requests with valid CRON_SECRET can force-bypass cooldowns
-    const cronSecret = request.headers.get('x-cron-secret') || url.searchParams.get('secret');
-    const isAuthorized = Boolean(env.CRON_SECRET && cronSecret === env.CRON_SECRET);
+    // Only requests supplying valid CRON_SECRET can force-bypass cooldowns
+    const cronSecret = request.headers.get('x-cron-secret') || url.searchParams.get('secret') || '';
+    const isAuthorized = Boolean(env.CRON_SECRET && timingSafeEqualStr(cronSecret, env.CRON_SECRET));
     const force = isAuthorized && url.searchParams.get('force') === 'true';
 
     const result = await refreshStaleScopes(env, scope, force);
 
     // Invalidate Edge Cache Shield for routes whose data actually updated
     if (result.updatedScopes.length > 0) {
-      purgeEdgeCacheForScopes(url.origin, result.updatedScopes);
+      await purgeEdgeCacheForScopes(url.origin, result.updatedScopes);
     }
 
     const headers = new Headers({
@@ -36,7 +49,7 @@ export const GET: APIRoute = async ({ request, locals, url }) => {
       headers.set('Cloudflare-CDN-Cache-Control', 'max-age=480, stale-while-revalidate=600');
     }
 
-    const includeFull = url.searchParams.get('full') === 'true';
+    const includeFull = isAuthorized && url.searchParams.get('full') === 'true';
     const payload = includeFull
       ? result
       : {
@@ -60,7 +73,7 @@ export const GET: APIRoute = async ({ request, locals, url }) => {
       JSON.stringify({
         success: false,
         status: 'error',
-        error: err?.message || 'Failed to refresh data',
+        error: 'Failed to refresh weather data',
       }),
       {
         status: 500,

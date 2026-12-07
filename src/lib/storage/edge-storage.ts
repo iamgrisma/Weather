@@ -33,8 +33,9 @@ export const COOLDOWN_DURATIONS: Record<RefreshScope, number> = {
 };
 
 interface EdgeEnv {
+  CRON_SECRET?: string;
   WEATHER_KV?: {
-    get: (key: string, type?: 'text' | 'json') => Promise<any>;
+    get: (key: string, options?: 'text' | 'json' | { type: 'text' | 'json'; cacheTtl?: number }) => Promise<any>;
     put: (key: string, value: string) => Promise<void>;
   };
   WEATHER_DB?: {
@@ -150,59 +151,73 @@ async function persistFullSnapshot(
   memoryStore.snapshot = snapshot;
   memoryStore.lastLoadedAt = Date.now();
 
+  if (!isChanged) return;
+
+  const writes: Promise<unknown>[] = [];
+
   if (env.WEATHER_KV) {
-    try {
-      await env.WEATHER_KV.put(KV_KEY_LATEST, JSON.stringify(snapshot));
-    } catch (err) {
-      console.warn('[Storage] KV put error:', err);
-    }
+    writes.push(
+      env.WEATHER_KV.put(KV_KEY_LATEST, JSON.stringify(snapshot)).catch((err) => {
+        console.warn('[Storage] KV put error:', err);
+      })
+    );
   }
 
-  if (isChanged && env.WEATHER_DB) {
-    try {
-      const payloadStr = JSON.stringify(snapshot);
-      const compositeHash = `${snapshot.riverWatch.hash}_${snapshot.manualWeather.hash}`;
-      await env.WEATHER_DB.prepare(
-        `INSERT OR REPLACE INTO weather_snapshots (hash, fetched_at, total_river_stations, danger_count, warning_count, payload_json)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      )
-        .bind(
-          compositeHash,
-          snapshot.fetchedAt,
-          snapshot.riverWatch.totalStations,
-          snapshot.riverWatch.dangerCount,
-          snapshot.riverWatch.warningCount,
-          payloadStr
-        )
-        .run();
+  if (env.WEATHER_DB) {
+    writes.push(
+      (async () => {
+        try {
+          const payloadStr = JSON.stringify(snapshot);
+          const compositeHash = `${snapshot.riverWatch.hash}_${snapshot.manualWeather.hash}`;
+          const dbStmts = [
+            env.WEATHER_DB!.prepare(
+              `INSERT OR REPLACE INTO weather_snapshots (hash, fetched_at, total_river_stations, danger_count, warning_count, payload_json)
+               VALUES (?, ?, ?, ?, ?, ?)`
+            ).bind(
+              compositeHash,
+              snapshot.fetchedAt,
+              snapshot.riverWatch.totalStations,
+              snapshot.riverWatch.dangerCount,
+              snapshot.riverWatch.warningCount,
+              payloadStr
+            ),
+          ];
 
-      const alerts = snapshot.riverWatch.stations.filter(
-        (s) => s.status === 'DANGER' || s.status === 'WARNING'
-      );
-      if (alerts.length > 0) {
-        const statements = alerts.slice(0, 50).map((s) =>
-          env.WEATHER_DB!.prepare(
-            `INSERT INTO river_observations (snapshot_hash, station_id, station_name, basin, water_level, warning_level, danger_level, status, steady, recorded_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(
-            snapshot.riverWatch.hash,
-            s.id,
-            s.name,
-            s.basin,
-            s.waterLevel,
-            s.warningLevel,
-            s.dangerLevel,
-            s.status,
-            s.steady,
-            s.measuredAt,
-            Date.now()
-          )
-        );
-        await env.WEATHER_DB.batch(statements);
-      }
-    } catch (err) {
-      console.warn('[Storage] D1 write error:', err);
-    }
+          const alerts = snapshot.riverWatch.stations.filter(
+            (s) => s.status === 'DANGER' || s.status === 'WARNING'
+          );
+          if (alerts.length > 0) {
+            for (const s of alerts.slice(0, 50)) {
+              dbStmts.push(
+                env.WEATHER_DB!.prepare(
+                  `INSERT INTO river_observations (snapshot_hash, station_id, station_name, basin, water_level, warning_level, danger_level, status, steady, recorded_at, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                ).bind(
+                  snapshot.riverWatch.hash,
+                  s.id,
+                  s.name,
+                  s.basin,
+                  s.waterLevel,
+                  s.warningLevel,
+                  s.dangerLevel,
+                  s.status,
+                  s.steady,
+                  s.measuredAt,
+                  Date.now()
+                )
+              );
+            }
+          }
+          await env.WEATHER_DB!.batch(dbStmts);
+        } catch (err) {
+          console.warn('[Storage] D1 write error:', err);
+        }
+      })()
+    );
+  }
+
+  if (writes.length > 0) {
+    await Promise.allSettled(writes);
   }
 }
 
@@ -459,7 +474,7 @@ export async function refreshStaleScopes(
   };
 }
 
-export function purgeEdgeCacheForScopes(origin: string, updatedScopes: RefreshScope[]): void {
+export async function purgeEdgeCacheForScopes(origin: string, updatedScopes: RefreshScope[]): Promise<void> {
   try {
     const cache = (globalThis as any).caches?.default;
     if (!cache) return;
@@ -469,42 +484,48 @@ export function purgeEdgeCacheForScopes(origin: string, updatedScopes: RefreshSc
       if (scope === 'river' || scope === 'all') {
         purgePaths.add('/river-watch');
         purgePaths.add('/ne/river-watch');
+        purgePaths.add('/api/data?type=river');
       }
       if (scope === 'weather' || scope === 'all') {
         purgePaths.add('/weather');
         purgePaths.add('/ne/weather');
+        purgePaths.add('/api/data?type=weather');
       }
       if (scope === 'bulletin' || scope === 'all') {
         purgePaths.add('/bulletin');
         purgePaths.add('/ne/bulletin');
+        purgePaths.add('/api/data?type=bulletin');
       }
       if (scope === 'cities' || scope === 'all') {
         purgePaths.add('/city-forecast');
         purgePaths.add('/ne/city-forecast');
+        purgePaths.add('/api/data?type=cities');
       }
       if (scope === 'mountain' || scope === 'all') {
         purgePaths.add('/mountaineering');
         purgePaths.add('/ne/mountaineering');
+        purgePaths.add('/api/data?type=mountain');
       }
       if (scope === 'special' || scope === 'all') {
         purgePaths.add('/special-weather');
         purgePaths.add('/ne/special-weather');
+        purgePaths.add('/api/data?type=special');
       }
       if (scope === 'nwp' || scope === 'all') {
         purgePaths.add('/nwp');
         purgePaths.add('/ne/nwp');
+        purgePaths.add('/api/data?type=nwp');
       }
       if (scope === 'press' || scope === 'all') {
         purgePaths.add('/press-releases');
         purgePaths.add('/ne/press-releases');
+        purgePaths.add('/api/data?type=press');
       }
     }
 
-    for (const path of purgePaths) {
-      try {
-        cache.delete(new Request(`${origin}${path}`));
-      } catch {}
-    }
+    await Promise.allSettled(
+      [...purgePaths].map((p) => cache.delete(new Request(`${origin}${p}`)))
+    );
   } catch (err) {
     console.warn('[Storage] Edge cache purge error:', err);
   }

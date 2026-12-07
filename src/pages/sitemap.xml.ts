@@ -30,7 +30,7 @@ export const GET: APIRoute = () => {
 `;
 
   for (const r of routes) {
-    const enLoc = `${baseUrl}${r.path}`;
+    const enLoc = `${baseUrl}${r.path || '/'}`;
     const neLoc = `${baseUrl}/ne${r.path}`;
 
     // English URL

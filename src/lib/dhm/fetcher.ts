@@ -614,7 +614,7 @@ export async function fetchLiveSpecialWeather(): Promise<NepalWeatherSnapshot['s
 
         for (let i = 0; i < topSlice.length; i++) {
           const item = topSlice[i];
-          const detailData = details[i] || {};
+          const detailData = (details[i] || {}) as Record<string, any>;
 
           const rawImages = detailData.weather_map_images || item.weather_map_images || [];
           const weatherMapImages = Array.isArray(rawImages)
